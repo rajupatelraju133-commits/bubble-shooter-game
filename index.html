@@ -1,0 +1,614 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bubble Shooter Adventure</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Fredoka+One&family=Inter:wght@400;700&display=swap" rel="stylesheet">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.7.77/Tone.min.js"></script>
+    <style>
+        body {
+            background: linear-gradient(to bottom, #89f7fe 0%, #66a6ff 100%);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            margin: 0;
+            font-family: 'Fredoka One', cursive;
+            overflow: hidden;
+            flex-direction: column;
+        }
+        #game-container {
+            position: relative;
+            background-color: #ffffff;
+            border-radius: 20px;
+            box-shadow: 0 10px 20px rgba(0,0,0,0.2), 0 6px 6px rgba(0,0,0,0.25);
+            overflow: hidden;
+            border: 8px solid #fff;
+        }
+        canvas {
+            display: block;
+            background-color: #e0f7fa;
+        }
+        #ui-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            color: #fff;
+            text-align: center;
+        }
+        #message-box {
+            background-color: rgba(0, 0, 0, 0.7);
+            padding: 20px 40px;
+            border-radius: 15px;
+            font-size: 2.5em;
+            text-shadow: 3px 3px 0 #000;
+            display: none; /* Hidden by default */
+            transform: scale(0.5);
+            opacity: 0;
+            transition: transform 0.3s ease-out, opacity 0.3s ease-out;
+        }
+        #message-box.show {
+             display: block;
+             transform: scale(1);
+             opacity: 1;
+        }
+        #message-box button {
+            font-family: 'Fredoka One', cursive;
+            font-size: 0.5em;
+            padding: 10px 20px;
+            border: none;
+            border-radius: 10px;
+            background: #ff6b6b;
+            color: white;
+            cursor: pointer;
+            margin-top: 20px;
+            box-shadow: 0 4px #c44d4d;
+            transition: all 0.1s ease-in-out;
+            pointer-events: all;
+        }
+        #message-box button:hover {
+            background: #ff8585;
+        }
+        #message-box button:active {
+            transform: translateY(2px);
+            box-shadow: 0 2px #c44d4d;
+        }
+        #score {
+            position: absolute;
+            top: 15px;
+            left: 20px;
+            font-size: 2em;
+            color: #2c3e50;
+            text-shadow: 2px 2px 0 #fff;
+        }
+        .floating-score {
+            position: absolute;
+            color: #ffc107;
+            font-size: 1.5em;
+            font-weight: bold;
+            text-shadow: 2px 2px 0 #000;
+            pointer-events: none;
+            transition: top 1s ease-out, opacity 1s ease-out;
+        }
+    </style>
+</head>
+<body>
+    <div id="game-container">
+        <canvas id="gameCanvas"></canvas>
+        <div id="ui-container">
+            <div id="message-box">
+                <div id="message-text">Game Over</div>
+                <button id="restartButton">Play Again</button>
+            </div>
+        </div>
+        <div id="score">Score: 0</div>
+    </div>
+
+    <script>
+        // --- Game Setup ---
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreElement = document.getElementById('score');
+        const messageBox = document.getElementById('message-box');
+        const messageText = document.getElementById('message-text');
+        const restartButton = document.getElementById('restartButton');
+
+        // --- Sound Setup (Tone.js) ---
+        let soundsReady = false;
+        let synth; // Declare synth, but initialize it later to ensure Tone.js is loaded
+
+        // --- Game Constants ---
+        const BUBBLE_RADIUS = 20;
+        const BUBBLE_DIAMETER = BUBBLE_RADIUS * 2;
+        const ROWS = 12;
+        const COLS = 13;
+        const COLORS = ['#ff6b6b', '#f9ca24', '#48dbfb', '#1dd1a1', '#ff9f43', '#5f27cd'];
+        const SPECIAL_TYPES = { BOMB: 'bomb', RAINBOW: 'rainbow' };
+        const GAME_OVER_ROW = ROWS - 1;
+
+        // --- Game State Variables ---
+        let grid = [];
+        let playerBubble;
+        let nextBubble;
+        let aimAngle = -Math.PI / 2;
+        let isShooting = false;
+        let score = 0;
+        let gameOver = false;
+        let floatingScores = [];
+        let popAnimations = [];
+
+        // --- Utility Functions ---
+        function getMousePos(canvas, evt) {
+            const rect = canvas.getBoundingClientRect();
+            return {
+                x: evt.clientX - rect.left,
+                y: evt.clientY - rect.top
+            };
+        }
+        
+        // --- Sound Functions ---
+        function playSound(note, duration = '8n') {
+            if (soundsReady && synth) synth.triggerAttackRelease(note, duration);
+        }
+        function playPopSound(count) {
+             if (soundsReady && synth) {
+                const now = Tone.now();
+                for (let i = 0; i < Math.min(count, 10); i++) {
+                    synth.triggerAttackRelease(440 + i * 50, '16n', now + i * 0.05);
+                }
+            }
+        }
+
+        // --- Game Classes ---
+        class Bubble {
+            constructor(x, y, color, row, col, type = null) {
+                this.x = x; this.y = y; this.color = color; this.row = row; this.col = col; this.type = type;
+                this.radius = BUBBLE_RADIUS; this.vx = 0; this.vy = 0; this.isStatic = true; this.connected = true;
+                this.wobble = Math.random() * Math.PI * 2;
+            }
+
+            draw() {
+                const currentRadius = this.radius * (1 + Math.sin(this.wobble) * 0.03);
+                
+                // Shadow
+                ctx.beginPath();
+                ctx.arc(this.x + 3, this.y + 3, currentRadius, 0, Math.PI * 2);
+                ctx.fillStyle = 'rgba(0,0,0,0.2)';
+                ctx.fill();
+
+                // Main bubble color
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, currentRadius, 0, Math.PI * 2);
+                ctx.fillStyle = this.color;
+                ctx.fill();
+                
+                // Glossy highlight
+                const gradient = ctx.createRadialGradient(this.x - 7, this.y - 7, 1, this.x, this.y, currentRadius);
+                gradient.addColorStop(0, 'rgba(255,255,255,0.8)');
+                gradient.addColorStop(0.8, 'rgba(255,255,255,0)');
+                ctx.fillStyle = gradient;
+                ctx.fill();
+
+                // Special bubble indicators
+                if (this.type === SPECIAL_TYPES.BOMB) {
+                     ctx.fillStyle = 'white';
+                     ctx.font = 'bold 20px Fredoka One';
+                     ctx.textAlign = 'center';
+                     ctx.textBaseline = 'middle';
+                     ctx.fillText('B', this.x, this.y + 2);
+                } else if (this.type === SPECIAL_TYPES.RAINBOW) {
+                    ctx.fillStyle = 'white';
+                    ctx.font = 'bold 20px Fredoka One';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText('?', this.x, this.y + 2);
+                }
+            }
+
+            update() {
+                this.wobble += 0.1;
+                if (!this.isStatic) {
+                    this.x += this.vx;
+                    this.y += this.vy;
+                }
+            }
+        }
+        
+        class PopAnimation {
+            constructor(x, y, color) {
+                this.x = x; this.y = y; this.color = color;
+                this.particles = [];
+                for(let i=0; i<10; i++) {
+                    this.particles.push({
+                        x: this.x, y: this.y,
+                        radius: Math.random() * 5 + 2,
+                        vx: (Math.random() - 0.5) * 4,
+                        vy: (Math.random() - 0.5) * 4,
+                        alpha: 1
+                    });
+                }
+            }
+            update() {
+                this.particles.forEach(p => {
+                    p.x += p.vx; p.y += p.vy;
+                    p.alpha -= 0.05;
+                });
+                this.particles = this.particles.filter(p => p.alpha > 0);
+            }
+            draw() {
+                this.particles.forEach(p => {
+                    ctx.beginPath();
+                    ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+                    ctx.fillStyle = `rgba(${parseInt(this.color.slice(1,3),16)},${parseInt(this.color.slice(3,5),16)},${parseInt(this.color.slice(5,7),16)},${p.alpha})`;
+                    ctx.fill();
+                });
+            }
+        }
+
+        // --- Core Game Logic ---
+        function init() {
+            // Initialize synth here, as it's called on window load, ensuring Tone.js is ready
+            if (typeof Tone !== 'undefined' && !synth) {
+                synth = new Tone.PolySynth(Tone.Synth, {
+                    oscillator: { type: 'sine' },
+                    envelope: { attack: 0.005, decay: 0.1, sustain: 0.3, release: 1 },
+                }).toDestination();
+            }
+
+            const container = document.getElementById('game-container');
+            const containerWidth = COLS * BUBBLE_DIAMETER + BUBBLE_RADIUS;
+            const containerHeight = (ROWS + 2) * BUBBLE_DIAMETER;
+            canvas.width = containerWidth;
+            canvas.height = containerHeight;
+            container.style.width = `${containerWidth}px`; container.style.height = `${containerHeight}px`;
+
+            createGrid();
+            spawnPlayerBubble();
+            score = 0;
+            gameOver = false;
+            isShooting = false;
+            floatingScores = [];
+            popAnimations = [];
+            messageBox.classList.remove('show');
+            updateScore();
+            gameLoop();
+        }
+
+        function createGrid() {
+            grid = [];
+            for (let r = 0; r < ROWS; r++) {
+                grid[r] = [];
+                for (let c = 0; c < COLS; c++) {
+                    if (r < 5) {
+                        const x = c * BUBBLE_DIAMETER + (r % 2 === 0 ? 0 : BUBBLE_RADIUS) + BUBBLE_RADIUS;
+                        const y = r * (BUBBLE_DIAMETER - 5) + BUBBLE_RADIUS;
+                        const color = COLORS[Math.floor(Math.random() * COLORS.length)];
+                        grid[r][c] = new Bubble(x, y, color, r, c);
+                    } else {
+                        grid[r][c] = null;
+                    }
+                }
+            }
+        }
+        
+        function getAvailableColors() {
+            const availableColors = new Set(grid.flat().filter(b => b && !b.type).map(b => b.color));
+            return availableColors.size > 0 ? Array.from(availableColors) : COLORS;
+        }
+
+        function spawnPlayerBubble() {
+            const availableColors = getAvailableColors();
+            let playerColor = availableColors[Math.floor(Math.random() * availableColors.length)];
+            let nextColor = availableColors[Math.floor(Math.random() * availableColors.length)];
+            let playerType = null, nextType = null;
+
+            if (Math.random() < 0.1) { // 10% chance for special bubble
+                playerType = Math.random() < 0.5 ? SPECIAL_TYPES.BOMB : SPECIAL_TYPES.RAINBOW;
+                playerColor = playerType === SPECIAL_TYPES.BOMB ? '#34495e' : '#ecf0f1';
+            }
+            if (Math.random() < 0.1) {
+                nextType = Math.random() < 0.5 ? SPECIAL_TYPES.BOMB : SPECIAL_TYPES.RAINBOW;
+                nextColor = nextType === SPECIAL_TYPES.BOMB ? '#34495e' : '#ecf0f1';
+            }
+
+            playerBubble = new Bubble(canvas.width / 2, canvas.height - BUBBLE_DIAMETER - 20, playerColor, -1, -1, playerType);
+            playerBubble.isStatic = false;
+
+            nextBubble = new Bubble(canvas.width / 2 + BUBBLE_DIAMETER * 3, canvas.height - BUBBLE_DIAMETER, nextColor, -1, -1, nextType);
+        }
+        
+        function shootBubble() {
+            if (isShooting || gameOver) return;
+            isShooting = true;
+            const speed = 15;
+            playerBubble.vx = speed * Math.cos(aimAngle);
+            playerBubble.vy = speed * Math.sin(aimAngle);
+            playSound('C4', '16n');
+        }
+
+        function handleCollisions() {
+            if (playerBubble.x - playerBubble.radius < 0 || playerBubble.x + playerBubble.radius > canvas.width) {
+                playerBubble.vx *= -1;
+                playSound('E3', '32n');
+            }
+            if (playerBubble.y - playerBubble.radius < 0) {
+                 snapBubbleToGrid(playerBubble);
+                 return;
+            }
+            for (let r = 0; r < ROWS; r++) {
+                for (let c = 0; c < COLS; c++) {
+                    const staticBubble = grid[r][c];
+                    if (staticBubble) {
+                        const dx = playerBubble.x - staticBubble.x;
+                        const dy = playerBubble.y - staticBubble.y;
+                        if (Math.sqrt(dx * dx + dy * dy) < BUBBLE_DIAMETER) {
+                            snapBubbleToGrid(playerBubble);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        
+        function snapBubbleToGrid(bubble) {
+            bubble.vx = 0; bubble.vy = 0; bubble.isStatic = true; isShooting = false;
+            playSound('G3', '16n');
+        
+            let closestRow = -1, closestCol = -1, minDistance = Infinity;
+            for (let r = 0; r < ROWS; r++) {
+                for (let c = 0; c < COLS; c++) {
+                     if (grid[r][c] === null) {
+                        const gridX = c * BUBBLE_DIAMETER + (r % 2 === 0 ? 0 : BUBBLE_RADIUS) + BUBBLE_RADIUS;
+                        const gridY = r * (BUBBLE_DIAMETER - 5) + BUBBLE_RADIUS;
+                        const distance = Math.sqrt(Math.pow(bubble.x - gridX, 2) + Math.pow(bubble.y - gridY, 2));
+                        if (distance < minDistance) {
+                            minDistance = distance; closestRow = r; closestCol = c;
+                        }
+                    }
+                }
+            }
+            
+            if (closestRow !== -1) {
+                bubble.row = closestRow; bubble.col = closestCol;
+                bubble.x = closestCol * BUBBLE_DIAMETER + (closestRow % 2 === 0 ? 0 : BUBBLE_RADIUS) + BUBBLE_RADIUS;
+                bubble.y = closestRow * (BUBBLE_DIAMETER - 5) + BUBBLE_RADIUS;
+                grid[closestRow][closestCol] = bubble;
+
+                if (closestRow >= GAME_OVER_ROW) { endGame(false); return; }
+                
+                if(bubble.type === SPECIAL_TYPES.BOMB) {
+                    handleBomb(bubble.row, bubble.col);
+                } else {
+                    const matches = findMatches(bubble.row, bubble.col, bubble.type === SPECIAL_TYPES.RAINBOW);
+                    if (matches.length >= 3) {
+                        popBubbles(matches);
+                        const floating = findFloatingBubbles();
+                        if (floating.length > 0) popBubbles(floating, true);
+                    }
+                }
+            } else {
+                 endGame(false); return;
+            }
+
+            if (!gameOver) {
+                if (grid.flat().filter(b => b).length === 0) { endGame(true); } 
+                else {
+                     playerBubble = nextBubble;
+                     playerBubble.x = canvas.width / 2;
+                     playerBubble.y = canvas.height - BUBBLE_DIAMETER - 20;
+                     playerBubble.isStatic = false;
+                     spawnPlayerBubble(); // a bit redundant but ensures we get a new nextBubble
+                }
+            }
+        }
+        
+        function getNeighbors(row, col) {
+            const parity = row % 2 === 0 ? -1 : 1;
+            const directions = [{ r: 0, c: -1 }, { r: 0, c: 1 }, { r: -1, c: 0 }, { r: -1, c: parity }, { r: 1, c: 0 }, { r: 1, c: parity }];
+            const neighbors = [];
+            for (const dir of directions) {
+                const newRow = row + dir.r; const newCol = col + dir.c;
+                if (newRow >= 0 && newRow < ROWS && newCol >= 0 && newCol < COLS) {
+                     neighbors.push({ row: newRow, col: newCol });
+                }
+            }
+            return neighbors;
+        }
+
+        function findMatches(startRow, startCol, isRainbow = false) {
+            const startBubble = grid[startRow][startCol];
+            if (!startBubble) return [];
+
+            const toVisit = [{ row: startRow, col: startCol }];
+            const visited = new Set([`${startRow},${startCol}`]);
+            const matches = [];
+
+            while (toVisit.length > 0) {
+                const current = toVisit.pop();
+                const bubble = grid[current.row][current.col];
+                
+                if (bubble && (bubble.color === startBubble.color || isRainbow) && bubble.type !== SPECIAL_TYPES.BOMB) {
+                    matches.push(bubble);
+                    const neighbors = getNeighbors(current.row, current.col);
+                    for (const neighbor of neighbors) {
+                        const key = `${neighbor.row},${neighbor.col}`;
+                        if (!visited.has(key)) {
+                            visited.add(key);
+                            toVisit.push(neighbor);
+                        }
+                    }
+                }
+            }
+            return matches;
+        }
+        
+        function handleBomb(row, col) {
+            const toPop = [grid[row][col]];
+            const neighbors = getNeighbors(row, col);
+            for(const n of neighbors) {
+                if(grid[n.row][n.col]) {
+                    toPop.push(grid[n.row][n.col]);
+                }
+            }
+            popBubbles(toPop);
+            const floating = findFloatingBubbles();
+            if (floating.length > 0) popBubbles(floating, true);
+        }
+
+        function popBubbles(bubblesToPop, isFloating = false) {
+            playPopSound(bubblesToPop.length);
+            bubblesToPop.forEach(bubble => {
+                if(grid[bubble.row][bubble.col]) {
+                    const points = isFloating ? 20 : 10;
+                    score += points;
+                    floatingScores.push({ text: `+${points}`, x: bubble.x, y: bubble.y, alpha: 1, life: 60 });
+                    popAnimations.push(new PopAnimation(bubble.x, bubble.y, bubble.color));
+                    grid[bubble.row][bubble.col] = null;
+                }
+            });
+            updateScore();
+        }
+
+        function findFloatingBubbles() {
+            grid.flat().forEach(b => { if(b) b.connected = false; });
+            const toVisit = [];
+            for (let c = 0; c < COLS; c++) {
+                if (grid[0][c]) { toVisit.push(grid[0][c]); grid[0][c].connected = true; }
+            }
+            while(toVisit.length > 0) {
+                const current = toVisit.pop();
+                const neighbors = getNeighbors(current.row, current.col);
+                for (const n of neighbors) {
+                    const neighborBubble = grid[n.row][n.col];
+                    if (neighborBubble && !neighborBubble.connected) {
+                        neighborBubble.connected = true; toVisit.push(neighborBubble);
+                    }
+                }
+            }
+            return grid.flat().filter(b => b && !b.connected);
+        }
+
+
+        function updateScore() {
+            scoreElement.innerText = `Score: ${score}`;
+        }
+        
+        function endGame(win) {
+             gameOver = true; isShooting = false;
+             messageText.innerText = win ? "You Win!" : "Game Over";
+             messageBox.classList.add('show');
+             playSound(win ? 'C5' : 'C3', '2n');
+        }
+
+        // --- Drawing ---
+        function drawShooter() {
+            const shooterX = canvas.width / 2;
+            const shooterY = canvas.height - 25;
+            // Base
+            ctx.fillStyle = '#607d8b';
+            ctx.beginPath();
+            ctx.moveTo(shooterX - 40, shooterY + 25);
+            ctx.lineTo(shooterX + 40, shooterY + 25);
+            ctx.lineTo(shooterX + 20, shooterY);
+            ctx.lineTo(shooterX - 20, shooterY);
+            ctx.closePath();
+            ctx.fill();
+            // Barrel
+            ctx.save();
+            ctx.translate(shooterX, shooterY);
+            ctx.rotate(aimAngle + Math.PI / 2);
+            ctx.fillStyle = '#90a4ae';
+            ctx.fillRect(-15, -40, 30, 40);
+            ctx.fillStyle = '#546e7a';
+            ctx.fillRect(-10, -45, 20, 10);
+            ctx.restore();
+        }
+        
+        function drawAimingArrow() { /* Now part of drawShooter's rotation */ }
+        
+        function drawFloatingScores() {
+            floatingScores.forEach(fs => {
+                ctx.fillStyle = `rgba(255, 193, 7, ${fs.alpha})`;
+                ctx.font = 'bold 20px Fredoka One';
+                ctx.textAlign = 'center';
+                ctx.fillText(fs.text, fs.x, fs.y);
+            });
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            grid.flat().forEach(b => { if (b) b.draw(); });
+            popAnimations.forEach(p => p.draw());
+            drawShooter();
+            if (!isShooting && !gameOver) playerBubble.draw();
+            else if(isShooting) playerBubble.draw();
+            nextBubble.draw();
+            drawFloatingScores();
+        }
+
+        // --- Game Loop ---
+        function gameLoop() {
+            if(gameOver) return;
+
+            if (isShooting) {
+                playerBubble.update();
+                handleCollisions();
+            } else if (playerBubble) {
+                playerBubble.update();
+            }
+            
+            popAnimations.forEach(p => p.update());
+            popAnimations = popAnimations.filter(p => p.particles.length > 0);
+            
+            floatingScores.forEach(fs => {
+                fs.y -= 1; fs.life--; fs.alpha = fs.life / 60;
+            });
+            floatingScores = floatingScores.filter(fs => fs.life > 0);
+
+            draw();
+            requestAnimationFrame(gameLoop);
+        }
+
+        // --- Event Listeners ---
+        function handleAim(e) {
+            if (isShooting || gameOver) return;
+            const pos = getMousePos(canvas, e.touches ? e.touches[0] : e);
+            const dx = pos.x - canvas.width / 2;
+            const dy = pos.y - (canvas.height - 25);
+            aimAngle = Math.atan2(dy, dx);
+            if (aimAngle > -0.1) aimAngle = -0.1;
+            if (aimAngle < -Math.PI + 0.1) aimAngle = -Math.PI + 0.1;
+        }
+
+        canvas.addEventListener('mousemove', handleAim);
+        canvas.addEventListener('touchmove', handleAim);
+        
+        function handleShoot() {
+            if (!soundsReady && typeof Tone !== 'undefined') { // Start audio on first user interaction
+                Tone.start();
+                soundsReady = true;
+            }
+            shootBubble();
+        }
+        canvas.addEventListener('click', handleShoot);
+        canvas.addEventListener('touchend', handleShoot);
+        
+        restartButton.addEventListener('click', init);
+
+        // --- Start Game ---
+        window.onload = init;
+        window.onresize = init;
+    </script>
+</body>
+</html>
+
